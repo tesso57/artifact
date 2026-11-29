@@ -6,7 +6,7 @@ import { assertArtifactId, assertMemoryKey } from "../../shared/ids.ts";
 import { BUNDLED_TEMPLATES_DIR, designDir, userTemplatesDir } from "../../shared/paths.ts";
 import { DAEMON_SECRET_HEADER, PROTOCOL_VERSION, type SessionRegistration } from "../../shared/protocol.ts";
 import type { DaemonContext } from "./context.ts";
-import { listArtifacts, readAvailableMeta, readMeta } from "./store.ts";
+import { listArtifacts, readAvailableMeta, readMeta, WriteArtifactInputSchema } from "./artifact/index.ts";
 import { deleteTemplate, getTemplate, listTemplates, saveTemplate } from "./templates.ts";
 
 const MAX_BODY = 4 * 1024 * 1024;
@@ -126,26 +126,15 @@ const routes: Record<string, Handler> = {
 		return [meta];
 	},
 	"POST /artifacts/write": async (ctx, body) => {
-		if (body.id !== undefined) assertArtifactId(body.id);
-		if (typeof body.title !== "string" || typeof body.code !== "string") throw new Error("title and code are required");
-		for (const field of ["description", "cwd", "sessionId"]) {
-			if (body[field] !== undefined && typeof body[field] !== "string") throw new Error(`${field} must be a string`);
-		}
-		if (body.mcp !== undefined && (!Array.isArray(body.mcp) || !body.mcp.every((item: unknown) => typeof item === "string"))) throw new Error("mcp must be an array of strings");
-		const r = await ctx.writeArtifact({
-			id: body.id,
-			title: body.title,
-			description: body.description,
-			code: body.code,
-			cwd: body.cwd,
-			sessionId: body.sessionId,
-			mcp: body.mcp,
-		});
+		const input = WriteArtifactInputSchema.safeParse(body);
+		if (!input.success) throw new Error(input.error.issues[0]?.message ?? "Invalid artifact input");
+		if (input.data.id !== undefined) assertArtifactId(input.data.id);
+		const r = await ctx.artifacts.write(input.data);
 		return { ...r, url: `${ctx.origin}/a/${r.meta.id}`, link: ctx.link(`/a/${r.meta.id}`) };
 	},
 	"POST /artifacts/delete": async (ctx, body) => {
 		assertArtifactId(body.id);
-		return { deleted: await ctx.deleteArtifact(body.id) };
+		return { deleted: await ctx.artifacts.delete(body.id) };
 	},
 	"POST /export": async (ctx, body: { id: string; outFile?: string; overwrite?: boolean }) => {
 		assertArtifactId(body.id);
@@ -156,27 +145,25 @@ const routes: Record<string, Handler> = {
 		return { file: r.file, bytes: r.bytes, embedded: r.embedded };
 	},
 
-	"POST /memory": (ctx, body: { action: string; scope: string; key?: string; value?: unknown }) => {
-		const scope = ctx.scope(body.scope);
+	"POST /memory": async (ctx, body: { action: string; scope: string; key?: string; value?: unknown }) => {
+		const { scope } = body;
 		const key = (forWrite = false) => {
 			assertMemoryKey(body.key, forWrite);
 			return body.key;
 		};
 		switch (body.action) {
 			case "list":
-				return ctx.memory.list(scope).map((e) => ({ key: e.key, value: e.value }));
-			case "get":
-				return ctx.memory.get(scope, key()) ?? null;
+				return (await ctx.artifactMemory.list(scope)).map((e) => ({ key: e.key, value: e.value }));
 			case "get-with-presence": {
-				const value = ctx.memory.get(scope, key());
+				const value = await ctx.artifactMemory.get(scope, key());
 				return value === undefined ? { found: false } : { found: true, value };
 			}
 			case "set":
-				ctx.memory.set(scope, key(body.value !== undefined), body.value);
+				await ctx.artifactMemory.set(scope, key(body.value !== undefined), body.value);
 				ctx.memoryChanged(scope);
 				return { ok: true };
 			case "delete": {
-				const deleted = ctx.memory.delete(scope, key());
+				const deleted = await ctx.artifactMemory.delete(scope, key());
 				ctx.memoryChanged(scope);
 				return { deleted };
 			}

@@ -2,6 +2,7 @@ import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadConfig } from "../lib/config/index.ts";
 
 export const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -18,21 +19,25 @@ export function projectRoot(cwd = process.cwd()): string {
 }
 
 export function artifactsDir(cwd = process.cwd()): string {
-	return process.env.PI_ARTIFACTS_DIR ? resolve(cwd, process.env.PI_ARTIFACTS_DIR) : resolve(projectRoot(cwd), ".pi", "_artifacts");
+	const { PI_ARTIFACTS_DIR: dir } = loadConfig();
+	return dir ? resolve(cwd, dir) : resolve(projectRoot(cwd), ".pi", "_artifacts");
 }
 
 export function stateDir(cwd = process.cwd()): string {
-	if (process.env.PI_ARTIFACTS_STATE) return resolve(cwd, process.env.PI_ARTIFACTS_STATE);
-	return process.env.PI_ARTIFACTS_DIR ? join(artifactsDir(cwd), ".state") : resolve(projectRoot(cwd), ".pi", "_artifacts-state");
+	const { PI_ARTIFACTS_STATE: state, PI_ARTIFACTS_DIR: dir } = loadConfig();
+	if (state) return resolve(cwd, state);
+	return dir ? resolve(cwd, dir, ".state") : resolve(projectRoot(cwd), ".pi", "_artifacts-state");
 }
 
 export function runtimeDir(cwd = process.cwd()): string {
-	if (process.env.PI_ARTIFACTS_RUNTIME) return resolve(cwd, process.env.PI_ARTIFACTS_RUNTIME);
-	return process.env.PI_ARTIFACTS_DIR ? join(artifactsDir(cwd), ".runtime") : join(stateDir(cwd), "runtime");
+	const { PI_ARTIFACTS_RUNTIME: runtime, PI_ARTIFACTS_DIR: dir } = loadConfig();
+	if (runtime) return resolve(cwd, runtime);
+	return dir ? resolve(cwd, dir, ".runtime") : join(stateDir(cwd), "runtime");
 }
 
 export function memoryDbPath(cwd = process.cwd()): string {
-	return process.env.PI_ARTIFACTS_DB ? resolve(cwd, process.env.PI_ARTIFACTS_DB) : join(stateDir(cwd), "memory.sqlite");
+	const { PI_ARTIFACTS_DB: db } = loadConfig();
+	return db ? resolve(cwd, db) : join(stateDir(cwd), "memory.sqlite");
 }
 
 export function daemonStatePath(cwd = process.cwd()): string {
@@ -40,11 +45,11 @@ export function daemonStatePath(cwd = process.cwd()): string {
 }
 
 export function userTemplatesDir(): string {
-	return process.env.PI_ARTIFACTS_TEMPLATES ?? join(artifactsDir(), ".templates");
+	return loadConfig().PI_ARTIFACTS_TEMPLATES ?? join(artifactsDir(), ".templates");
 }
 
 export function designDir(): string {
-	return process.env.PI_ARTIFACTS_DESIGN ?? join(artifactsDir(), ".design");
+	return loadConfig().PI_ARTIFACTS_DESIGN ?? join(artifactsDir(), ".design");
 }
 
 export function fsUrl(file: string): string {

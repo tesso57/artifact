@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 export default defineConfig({
 	resolve: { alias: { "@": fileURLToPath(new URL("./viewer/src", import.meta.url)) } },
 	test: {
-		include: ["test/unit/**/*.test.ts"],
+		include: ["{extension,lib,shared,viewer,integration}/**/*.test.{ts,tsx}"],
 		environment: "node",
 	},
 });

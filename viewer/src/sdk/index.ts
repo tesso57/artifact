@@ -2,8 +2,9 @@ import { useMutation, useQuery, useQueryClient, type UseQueryOptions } from "@ta
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { backend } from "@/sdk/backend";
 import { SHARED_SCOPE } from "../../../shared/ids.ts";
+import type { ArtifactCaller } from "../../../shared/artifact.ts";
 import { normalizeMcpToolName, type MemorySnapshot } from "../../../shared/protocol.ts";
-import { ArtifactContext, currentArtifactId } from "./context";
+import { ArtifactContext, currentArtifact } from "./context";
 import { invalidateMemoryQueries, serializeMemoryWrite, subscribeMemoryChanges } from "./memory-sync";
 
 export { type ArtifactInfo, useArtifact } from "./context";
@@ -21,9 +22,12 @@ function useScope(scope?: string): string {
 	return resolved;
 }
 
-const memoryKey = (scope: string, key: string, caller?: string) => ["pi-memory", scope, key, scope === SHARED_SCOPE ? caller : undefined] as const;
+function memoryCallerKey(scope: string, caller?: ArtifactCaller) {
+	if (caller && (scope === SHARED_SCOPE || scope === caller.id)) return caller.instanceId ?? caller.id;
+}
+const memoryKey = (scope: string, key: string, caller?: ArtifactCaller) => ["pi-memory", scope, key, memoryCallerKey(scope, caller)] as const;
 type MemoryCache<T> = { found: false } | { found: true; value: T };
-type MemoryWrite<T> = { scope: string; key: string; caller?: string; initial: T; value: T | undefined; expected: MemorySnapshot; update?: (previous: T) => T | undefined };
+type MemoryWrite<T> = { scope: string; key: string; caller?: ArtifactCaller; initial: T; value: T | undefined; expected: MemorySnapshot; update?: (previous: T) => T | undefined };
 
 function jsonMemoryValue<T>(value: T | undefined): T | undefined {
 	if (value === undefined) return undefined;
@@ -43,7 +47,7 @@ function useMemoryUpdates(scope: string) {
 }
 
 export const memory = {
-	get: <T>(scope: string, key: string) => backend.memoryGet(scope, key, currentArtifactId()) as Promise<T | undefined>,
+	get: <T>(scope: string, key: string) => backend.memoryGet(scope, key, currentArtifact()) as Promise<T | undefined>,
 	set: (scope: string, key: string, value: unknown) => {
 		let snapshot: unknown;
 		try {
@@ -51,11 +55,14 @@ export const memory = {
 		} catch (error) {
 			return Promise.reject(error);
 		}
-		return serializeMemoryWrite(scope, key, () => backend.memorySet(scope, key, snapshot));
+		const caller = currentArtifact();
+		return serializeMemoryWrite(scope, key, () => backend.memorySet(scope, key, snapshot, caller));
 	},
-	delete: (scope: string, key: string) =>
-		serializeMemoryWrite(scope, key, () => backend.memoryDelete(scope, key)),
-	list: (scope: string, prefix?: string) => backend.memoryList(scope, prefix, currentArtifactId()),
+	delete: (scope: string, key: string) => {
+		const caller = currentArtifact();
+		return serializeMemoryWrite(scope, key, () => backend.memoryDelete(scope, key, caller));
+	},
+	list: (scope: string, prefix?: string) => backend.memoryList(scope, prefix, currentArtifact()),
 };
 
 export const runtimeMode = backend.mode;
@@ -66,7 +73,7 @@ export function useMemory<T>(
 	options: MemoryOptions = {},
 ): [T, (next: T | undefined | ((prev: T) => T | undefined)) => void, { loading: boolean; error: unknown }] {
 	const scope = useScope(options.scope);
-	const caller = useContext(ArtifactContext)?.id;
+	const caller = useContext(ArtifactContext) ?? undefined;
 	useMemoryUpdates(scope);
 	const qc = useQueryClient();
 	const queryKey = useMemo(() => memoryKey(scope, key, caller), [scope, key, caller]);
@@ -83,12 +90,12 @@ export function useMemory<T>(
 	});
 	const { mutate } = useMutation({
 		mutationFn: ({ scope: targetScope, key: targetKey, caller: targetCaller, initial: actionInitial, value, expected, update }: MemoryWrite<T>) => {
-			if (!update) return memory.set(targetScope, targetKey, value);
+			if (!update) return serializeMemoryWrite(targetScope, targetKey, () => backend.memorySet(targetScope, targetKey, value, targetCaller));
 			return serializeMemoryWrite(targetScope, targetKey, async () => {
 				let candidate = expected;
 				let nextValue = value;
 				for (let attempt = 0; attempt < 16; attempt++) {
-					if (await backend.memoryCompareSet(targetScope, targetKey, candidate, nextValue)) return;
+					if (await backend.memoryCompareSet(targetScope, targetKey, candidate, nextValue, targetCaller)) return;
 					const latest = await backend.memoryGet(targetScope, targetKey, targetCaller) as T | undefined;
 					candidate = latest === undefined ? { found: false } : { found: true, value: JSON.parse(JSON.stringify(latest)) };
 					nextValue = jsonMemoryValue(update(latest === undefined ? actionInitial : latest));
@@ -140,25 +147,25 @@ export function useMemory<T>(
 
 export function useMemoryList(options: MemoryOptions & { prefix?: string } = {}) {
 	const scope = useScope(options.scope);
-	const caller = useContext(ArtifactContext)?.id;
+	const caller = useContext(ArtifactContext) ?? undefined;
 	useMemoryUpdates(scope);
 	return useQuery({
-		queryKey: ["pi-memory-list", scope, options.prefix ?? "", scope === SHARED_SCOPE ? caller : undefined],
+		queryKey: ["pi-memory-list", scope, options.prefix ?? "", memoryCallerKey(scope, caller)],
 		queryFn: () => backend.memoryList(scope, options.prefix, caller),
 	});
 }
 
 
-async function callMcpFor<T>(artifactId: string, name: string, args: Record<string, unknown>) {
-	const result = await backend.mcpCall(normalizeMcpToolName(name), args, artifactId);
+async function callMcpFor<T>(caller: ArtifactCaller, name: string, args: Record<string, unknown>) {
+	const result = await backend.mcpCall(normalizeMcpToolName(name), args, caller);
 	if (result.isError) throw new Error(result.text || `MCP tool ${name} failed`);
 	return { ...result, data: result.data as T };
 }
 
 export async function callMcp<T = unknown>(name: string, args: Record<string, unknown> = {}) {
-	const artifactId = currentArtifactId();
-	if (!artifactId) throw new Error("callMcp() must be used inside an artifact");
-	return callMcpFor<T>(artifactId, name, args);
+	const artifact = currentArtifact();
+	if (!artifact) throw new Error("callMcp() must be used inside an artifact");
+	return callMcpFor<T>(artifact, name, args);
 }
 
 export function useMcpStatus() {
@@ -178,7 +185,7 @@ export function useMcp<T = unknown>(
 	if (!artifact) throw new Error("useMcp() must be used inside an artifact");
 	return useQuery({
 		queryKey: ["pi-mcp", artifact.id, artifact.instanceId ?? null, artifact.updatedAt ?? null, artifact.mcp ?? [], normalizeMcpToolName(name), args],
-		queryFn: () => callMcpFor<T>(artifact.id, name, args),
+		queryFn: () => callMcpFor<T>(artifact, name, args),
 		staleTime: 60_000,
 		retry: false,
 		retryOnMount: false,
@@ -192,5 +199,5 @@ export function useMcp<T = unknown>(
 export function useMcpMutation<T = unknown>(name: string) {
 	const artifact = useContext(ArtifactContext);
 	if (!artifact) throw new Error("useMcpMutation() must be used inside an artifact");
-	return useMutation({ mutationFn: (args: Record<string, unknown> = {}) => callMcpFor<T>(artifact.id, name, args) });
+	return useMutation({ mutationFn: (args: Record<string, unknown> = {}) => callMcpFor<T>(artifact, name, args) });
 }

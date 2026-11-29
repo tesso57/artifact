@@ -2,12 +2,19 @@ import { assertMemoryKey, assertMemoryScope } from "../../../shared/ids.ts";
 import { mcpCallKey, memoryMatches } from "../../../shared/protocol.ts";
 import { notifyMemoryChanged } from "../sdk/memory-sync";
 import type { Backend, MemoryRow } from "@/sdk/backend";
-import type { ArtifactSnapshot } from "./snapshot";
+import type { ArtifactSnapshot } from "../../server/artifact/model/export.ts";
+import type {} from "./snapshot";
 
-const snapshot = (): ArtifactSnapshot =>
-	window.__PI_ARTIFACT__ ?? { artifact: { id: "artifact", title: "Artifact" }, exportedAt: 0, memory: [], mcp: {} };
+function snapshot(): ArtifactSnapshot {
+	const data = window.__PI_ARTIFACT__;
+	if (!data?.snapshotId) throw new Error("Missing artifact snapshot ID");
+	return data;
+}
 
-const storageKey = () => `pi-artifact:${snapshot().artifact.id}:${snapshot().snapshotId ?? snapshot().exportedAt}`;
+function storageKey(): string {
+	const { artifact, snapshotId } = snapshot();
+	return `pi-artifact:${artifact.id}:${snapshotId}`;
+}
 
 type Rows = Record<string, { value: unknown; updatedAt: number }>;
 

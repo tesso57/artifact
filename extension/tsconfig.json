@@ -5,6 +5,6 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext"
   },
-  "include": [".", "../shared", "../test"],
-  "exclude": ["../test/e2e/demo-artifact.tsx", "../test/unit/components"]
+  "include": [".", "../lib", "../shared", "../integration", "../e2e"],
+  "exclude": ["../e2e/demo-artifact.tsx"]
 }

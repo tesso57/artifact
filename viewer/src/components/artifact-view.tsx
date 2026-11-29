@@ -21,7 +21,7 @@ import { getCodeFn, pingFn, reportErrorFn } from "@/server/fns";
 
 interface ArtifactViewData {
 	id: string;
-	instanceId?: string;
+	instanceId: string;
 	title: string;
 	description?: string;
 	mcp: string[];
@@ -35,7 +35,7 @@ function report(id: string, moduleUrl: string, error: unknown, sourceUrl?: strin
 	if (token) void reportErrorFn({ data: { id, token, message: e.message, stack: e.stack } }).catch(() => {});
 }
 
-function useRuntimeFeedback(id: string, moduleUrl: string) {
+function useRuntimeFeedback({ id, instanceId, updatedAt, moduleUrl }: ArtifactViewData) {
 	const qc = useQueryClient();
 	useEffect(() => {
 		const hot = import.meta.hot;
@@ -47,7 +47,10 @@ function useRuntimeFeedback(id: string, moduleUrl: string) {
 		return () => hot.off(MEMORY_CHANGED_EVENT, onMemory);
 	}, [qc]);
 	useEffect(() => {
-		setCurrentArtifact(id);
+		setCurrentArtifact({ id, instanceId, updatedAt });
+		return () => setCurrentArtifact(undefined);
+	}, [id, instanceId, updatedAt]);
+	useEffect(() => {
 		const ping = () => void pingFn({ data: id }).catch(() => {});
 		ping();
 		const timer = setInterval(ping, 8000);
@@ -58,7 +61,6 @@ function useRuntimeFeedback(id: string, moduleUrl: string) {
 		window.addEventListener("error", onError);
 		window.addEventListener("unhandledrejection", onRejection);
 		return () => {
-			setCurrentArtifact(undefined);
 			clearInterval(timer);
 			document.removeEventListener("visibilitychange", ping);
 			import.meta.hot?.off("vite:beforeUpdate", ping);
@@ -71,7 +73,7 @@ function useRuntimeFeedback(id: string, moduleUrl: string) {
 export function ArtifactView({ data, kind = "artifact" }: { data: ArtifactViewData; kind?: "artifact" | "template" }) {
 	const [tab, setTab] = useState("preview");
 	const loaded = useArtifactModule(data.moduleUrl, data.updatedAt);
-	useRuntimeFeedback(data.id, data.moduleUrl);
+	useRuntimeFeedback(data);
 	useEffect(() => {
 		if (loaded.status === "error") report(data.id, data.moduleUrl, loaded.error, loaded.sourceUrl);
 	}, [loaded, data.id, data.moduleUrl]);

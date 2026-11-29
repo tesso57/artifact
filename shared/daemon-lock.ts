@@ -1,15 +1,14 @@
 import { lstatSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 
-export const LEGACY_LOCK_EXIT_CODE = 75;
 const MARKER = "pi-artifacts-directory-lock-v2\n";
 
-/** Read a PID from either the current directory lock or a legacy PID file. */
 export function readLockOwner(file: string): number | undefined {
+	if (!isInitializedLock(file)) return undefined;
+	const pidFile = join(file, "pid");
 	try {
-		const info = lstatSync(file);
-		if (info.isSymbolicLink() || (!info.isDirectory() && !info.isFile())) return undefined;
-		const text = readFileSync(info.isDirectory() ? join(file, "pid") : file, "utf8").trim();
+		if (!lstatSync(pidFile).isFile()) return undefined;
+		const text = readFileSync(pidFile, "utf8").trim();
 		const pid = /^\d+$/.test(text) ? Number(text) : 0;
 		return Number.isSafeInteger(pid) && pid > 0 ? pid : undefined;
 	} catch (error) {
@@ -20,8 +19,7 @@ export function readLockOwner(file: string): number | undefined {
 
 export function isInitializedLock(file: string): boolean {
 	try {
-		const info = lstatSync(file);
-		if (!info.isDirectory() || info.isSymbolicLink()) return false;
+		if (!lstatSync(file).isDirectory()) return false;
 		const marker = join(file, "format");
 		return lstatSync(marker).isFile() && readFileSync(marker, "utf8") === MARKER;
 	} catch (error) {
@@ -30,12 +28,10 @@ export function isInitializedLock(file: string): boolean {
 	}
 }
 
-/** Initialize only when no older pi session or viewer can be recovering a legacy lock. */
 export function initializeDirectoryLock(file: string): void {
-	mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
 	try { mkdirSync(file, { mode: 0o700 }); }
 	catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "EEXIST" && isInitializedLock(file)) return;
+		if ((error as NodeJS.ErrnoException).code === "EEXIST") return;
 		throw error;
 	}
 	try { writeFileSync(join(file, "format"), MARKER, { flag: "wx", mode: 0o600 }); }

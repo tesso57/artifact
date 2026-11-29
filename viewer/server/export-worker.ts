@@ -1,4 +1,4 @@
-import { bundleArtifact } from "./export.ts";
+import { bundleArtifact } from "./artifact/adapter/html.ts";
 
 let input = "";
 for await (const chunk of process.stdin) input += chunk;

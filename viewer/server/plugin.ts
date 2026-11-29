@@ -109,7 +109,7 @@ export function piArtifactsPlugin({ sources, ctx, virtualSource }: { sources: st
 				const candidate = basename(dirname(file));
 				if (isValidId(candidate) && [resolve(artifactsDir()), resolve(ctx.aliases.map(artifactsDir())), sourceRoots[0]].includes(resolve(parent))) name = candidate;
 			}
-			const source = name && await ctx.loadObservableSource(name, async () => {
+			const source = name && await ctx.artifacts.previews.loadSource(name, async () => {
 				const physical = await checkPhysicalFile(file);
 				if (!virtual) this.addWatchFile(file);
 				return readFile(physical, "utf8");

@@ -1,30 +1,21 @@
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { readFile } from "node:fs/promises";
 import { realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve as resolvePath, sep } from "node:path";
 import { normalizePath, type ViteDevServer } from "vite";
-import { assertArtifactId, assertMemoryScope, isValidId, isValidRuntimeId, TEMPLATE_PREFIX } from "../../shared/ids.ts";
+import { assertArtifactId, isValidId, TEMPLATE_PREFIX } from "../../shared/ids.ts";
 import { artifactsDir, BUNDLED_TEMPLATES_DIR, designDir, fsUrl, PACKAGE_ROOT, stateDir, userTemplatesDir } from "../../shared/paths.ts";
+import type { ArtifactMeta } from "../../shared/artifact.ts";
 import {
 	SESSION_COOKIE,
-	type ArtifactMeta,
 	BRIDGE_TOKEN_HEADER,
-	type BridgeCallRequest,
-	type McpCallResult,
 	type McpToolInfo,
-	mcpAllowed,
-	mcpCallKey,
-	normalizeMcpArgs,
-	normalizeMcpToolName,
-	type RuntimeError,
 } from "../../shared/protocol.ts";
 import { MEMORY_CHANGED_EVENT, TEMPLATE_CHANGED_EVENT } from "../src/lib/events.ts";
-import { type ExportResult, exportArtifact } from "./export.ts";
-import { Memory } from "./memory.ts";
+import { ArtifactMcp, ArtifactMemory, ArtifactService, artifactPaths, exportArtifact, type ExportResult, listArtifacts, type Memory, type McpCaller, readMeta } from "./artifact/index.ts";
 import { SessionRegistry } from "./sessions.ts";
-import { artifactPaths, deleteArtifact, listArtifacts, readMeta, type WriteArtifactInput, writeArtifact } from "./store.ts";
 import { getTemplate } from "./templates.ts";
 import { VIEWER_DIR } from "./vite-shared.ts";
 import { needsVirtualModule, parseVirtualModuleUrl, virtualModuleUrl } from "./virtual-modules.ts";
@@ -36,26 +27,12 @@ function localPath(next: string): string {
 }
 
 const BROWSER_SESSION_TTL_MS = 7 * 24 * 3600_000;
-const VIEWING_TTL_MS = 90_000;
-
-interface WriteResult {
-	meta: ArtifactMeta;
-	created: boolean;
-	path: string;
-	compileError?: string;
-	runtimeErrors: RuntimeError[];
-	observed: boolean;
-}
-
-interface RuntimeObservation {
-	id: string;
-	token: string;
-	code: string;
-	errors: RuntimeError[];
-}
 
 export class DaemonContext {
 	readonly memory: Memory;
+	readonly artifactMemory: ArtifactMemory;
+	readonly artifacts: ArtifactService;
+	readonly mcp: ArtifactMcp;
 	readonly sessions = new SessionRegistry();
 	readonly secret = randomBytes(24).toString("base64url");
 	server: ViteDevServer | undefined;
@@ -65,18 +42,21 @@ export class DaemonContext {
 	private links = new Map<string, { next: string }>();
 	private spentLinks = new Map<string, { exp: number; next: string }>();
 	private browserSessions = new Map<string, number>();
-	private runtimeObservations = new Map<string, RuntimeObservation>();
-	private observableSources = new Map<string, RuntimeObservation>();
-	private viewing = new Map<string, number>();
-	private pendingMcpCalls = new Set<{ id: string; valid: boolean; key?: string }>();
 
 	readonly version: string;
 	readonly aliases: RuntimeAliases;
 
-	constructor(version: string, memory?: Memory, aliases = new RuntimeAliases([])) {
+	constructor(version: string, memory: Memory, aliases = new RuntimeAliases([])) {
 		this.version = version;
-		this.memory = memory ?? new Memory();
+		this.memory = memory;
 		this.aliases = aliases;
+		this.artifactMemory = new ArtifactMemory(this.memory);
+		this.mcp = new ArtifactMcp(this.memory, (id) => this.callerMeta(id), (preferred, name) => this.sessions.pick(preferred, name));
+		this.artifacts = new ArtifactService(this.memory, {
+			invalidateMcpCalls: (id) => this.mcp.invalidate(id),
+			memoryChanged: (id) => this.memoryChanged(id),
+			preparePreview: (meta) => this.prepareArtifactPreview(meta),
+		});
 	}
 
 	static install(ctx: DaemonContext): void {
@@ -271,63 +251,34 @@ export class DaemonContext {
 		this.server.ws.send({ type: "update", updates: [{ type: "css-update", path: "/src/styles.css", acceptedPath: "/src/styles.css", timestamp: Date.now() }] });
 	}
 
-	async writeArtifact(input: WriteArtifactInput, waitForRuntimeMs = 2500): Promise<WriteResult> {
-		let compileError: string | undefined;
-		let observation: RuntimeObservation | undefined;
-		try {
-			const { meta, created } = await writeArtifact(input, undefined, {
-				beforeWrite: (id) => { this.observableSources.delete(id); },
-				afterWrite: async (written) => {
-					for (const call of this.pendingMcpCalls) if (call.id === written.id) call.valid = false;
-					this.memory.clearArtifactMcp(written.id);
-					const file = artifactPaths(written.id).entry;
-					const served = this.aliases.map(file);
-					const url = this.moduleUrl("a", written.id, file);
-					compileError = await this.compileCheck(served, url);
-					await this.refreshStyles();
-					if (compileError || !this.isViewing(written.id)) return;
-					observation = { id: written.id, token: randomUUID(), code: input.code, errors: [] };
-					this.runtimeObservations.set(observation.token, observation);
-					this.observableSources.set(written.id, observation);
-
-					const env = this.server?.environments.client;
-					const module = await env?.moduleGraph.getModuleByUrl(decodeURI(url));
-					if (env && module) await env.reloadModule(module);
-				},
-			});
-			if (observation && waitForRuntimeMs > 0) await new Promise((r) => setTimeout(r, waitForRuntimeMs));
-			return { meta, created, path: artifactPaths(meta.id).entry, compileError, runtimeErrors: observation?.errors ?? [], observed: !!observation };
-		} finally {
-			if (observation) {
-				this.runtimeObservations.delete(observation.token);
-				if (this.observableSources.get(observation.id) === observation) this.observableSources.delete(observation.id);
-			}
-		}
-	}
-
-	async deleteArtifact(id: string): Promise<boolean> {
-		return deleteArtifact(id, undefined, (deleted) => {
-			for (const call of this.pendingMcpCalls) if (call.id === id) call.valid = false;
-			if (!deleted) return;
-			this.observableSources.delete(id);
-			this.memory.forget(id);
-			this.memoryChanged(id);
-		});
+	private async prepareArtifactPreview(meta: ArtifactMeta) {
+		const file = artifactPaths(meta.id).entry;
+		const url = this.moduleUrl("a", meta.id, file);
+		const compileError = await this.compileCheck(this.aliases.map(file), url);
+		await this.refreshStyles();
+		return {
+			compileError,
+			reload: async () => {
+				const env = this.server?.environments.client;
+				const module = await env?.moduleGraph.getModuleByUrl(decodeURI(url));
+				if (env && module) await env.reloadModule(module);
+			},
+		};
 	}
 
 	forgetTemplatePreview(name: string, deleted = true): void {
 		const id = `${TEMPLATE_PREFIX}${name}`;
-		for (const call of this.pendingMcpCalls) if (call.id === id) call.valid = false;
+		this.mcp.invalidate(id);
 		if (!deleted) return;
 		this.memory.forget(id);
-		this.viewing.delete(id);
+		this.artifacts.previews.forgetViewing(id);
 		this.memoryChanged(id);
 		this.templateChanged(name);
 	}
 
 	invalidateTemplateMcp(name: string): void {
 		const id = `${TEMPLATE_PREFIX}${name}`;
-		for (const call of this.pendingMcpCalls) if (call.id === id) call.valid = false;
+		this.mcp.invalidate(id);
 		this.memory.clearArtifactMcp(id);
 	}
 
@@ -335,43 +286,11 @@ export class DaemonContext {
 		this.server?.ws.send({ type: "custom", event: TEMPLATE_CHANGED_EVENT, data: { name } });
 	}
 
-	async loadObservableSource(id: string, read: () => Promise<string>): Promise<{ code: string; token?: string } | undefined> {
-		const observation = this.observableSources.get(id);
-		if (!observation) return;
-		const code = await read();
-		const token = observation.code === code && this.observableSources.get(id) === observation ? observation.token : undefined;
-		return { code, token };
-	}
-
-	reportError(id: string, token: string, message: string, stack?: string): void {
-		const observation = this.runtimeObservations.get(token);
-		if (observation?.id !== id) return;
-		const errors = observation.errors;
-		errors.push({ message: message.slice(0, 2000), stack: stack?.slice(0, 4000), at: Date.now() });
-		if (errors.length > 10) errors.shift();
-	}
-
 	memoryChanged(scope: string): void {
 		this.server?.ws.send({ type: "custom", event: MEMORY_CHANGED_EVENT, data: { scope } });
 	}
 
-	noteViewing(id: string): void {
-		if (isValidRuntimeId(id)) this.viewing.set(id, performance.now());
-	}
-
-	isViewing(id: string): boolean {
-		const lastSeen = this.viewing.get(id);
-		return lastSeen !== undefined && lastSeen > performance.now() - VIEWING_TTL_MS;
-	}
-
-
-	scope(scope: unknown): string {
-		assertMemoryScope(scope);
-		return scope;
-	}
-
-
-	async callerMeta(id: string): Promise<Pick<ArtifactMeta, "id" | "title" | "mcp" | "sessionId"> | undefined> {
+	async callerMeta(id: string): Promise<McpCaller | undefined> {
 		if (id.startsWith(TEMPLATE_PREFIX)) {
 			const t = await getTemplate(id.slice(TEMPLATE_PREFIX.length), BUNDLED_TEMPLATES_DIR);
 			return t && { id, title: `Template: ${t.title}`, mcp: t.mcp };
@@ -394,52 +313,6 @@ export class DaemonContext {
 		if (!res.ok) throw new Error(json.error ?? `Bridge error ${res.status}`);
 		return json.tools ?? [];
 	}
-
-	async mcpCall(artifactId: unknown, rawName: unknown, args: unknown): Promise<McpCallResult> {
-		if (!isValidRuntimeId(artifactId)) throw new Error("MCP calls need the calling artifact's id");
-		if (typeof rawName !== "string") throw new Error("MCP tool name must be a string");
-		const name = normalizeMcpToolName(rawName);
-		const callArgs = normalizeMcpArgs(args);
-		const pending = { id: artifactId, valid: true, key: mcpCallKey(name, callArgs) };
-		for (const call of this.pendingMcpCalls) {
-			if (call.id === artifactId && call.key === pending.key) call.valid = false;
-		}
-		this.pendingMcpCalls.add(pending);
-		try {
-			const meta = await this.callerMeta(artifactId);
-			if (!meta) throw new Error(`Unknown artifact "${artifactId}"`);
-			if (!mcpAllowed(meta.mcp, name)) {
-				throw new Error(
-					`${rawName} is not in this artifact's MCP allowlist (${meta.mcp?.join(", ") || "empty"}). Ask the agent to add it to the "mcp" list of artifact_write.`,
-				);
-			}
-			const body: BridgeCallRequest = {
-				name,
-				args: callArgs,
-				artifactId,
-				artifactTitle: meta.title,
-			};
-			if (pending.valid) {
-				this.memory.clearMcp(artifactId, pending.key);
-			}
-			const session = this.sessions.pick(meta.sessionId, name);
-			if (!session) throw new Error("No pi session is connected: start pi (or run /artifacts in pi)");
-			const res = await fetch(new URL("/mcp/call", session.bridgeUrl), {
-				method: "POST",
-				headers: { [BRIDGE_TOKEN_HEADER]: session.bridgeToken, "content-type": "application/json" },
-				body: JSON.stringify(body),
-				signal: AbortSignal.timeout(180_000),
-			});
-			const json = (await res.json()) as McpCallResult & { error?: string };
-			if (!res.ok) throw new Error(json.error ?? `Bridge error ${res.status}`);
-			const result: McpCallResult = { isError: json.isError, text: json.text, data: json.data };
-			if (!result.isError && pending.valid) this.memory.cacheMcp(artifactId, pending.key, result);
-			return result;
-		} finally {
-			this.pendingMcpCalls.delete(pending);
-		}
-	}
-
 
 	async exportArtifact(id: string, outFile?: string, overwrite = false): Promise<ExportResult> {
 		const meta = await readMeta(id);

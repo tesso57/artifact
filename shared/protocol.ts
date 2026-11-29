@@ -17,19 +17,9 @@ export interface McpCallResult {
 export type MemorySnapshot = { found: false } | { found: true; value: unknown };
 
 export const BRIDGE_TOKEN_HEADER = "x-pi-artifacts-token";
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 4;
 export const DAEMON_SECRET_HEADER = "x-pi-artifacts-secret";
 export const SESSION_COOKIE = "pi_artifacts";
-
-export interface DaemonState {
-	protocol: number;
-	pid: number;
-	port: number;
-	url: string;
-	secret: string;
-	version: string;
-	startedAt: number;
-}
 
 export interface SessionRegistration {
 	sessionId: string;
@@ -47,61 +37,10 @@ export interface BridgeCallRequest {
 	artifactTitle: string;
 }
 
-export interface ArtifactMeta {
-	id: string;
-	instanceId?: string;
-	title: string;
-	description?: string;
-	cwd?: string;
-	sessionId?: string;
-	mcp?: string[];
-	createdAt: number;
-	updatedAt: number;
-}
-
 export interface RuntimeError {
 	message: string;
 	stack?: string;
 	at: number;
-}
-
-export function compareVersions(a: string, b: string): number {
-	const split = (value: string) => {
-		const withoutBuild = value.split("+", 1)[0];
-		const separator = withoutBuild.indexOf("-");
-		return {
-			core: (separator < 0 ? withoutBuild : withoutBuild.slice(0, separator)).split("."),
-			pre: separator < 0 ? undefined : withoutBuild.slice(separator + 1).split("."),
-		};
-	};
-	const numeric = (left: string, right: string) => {
-		const x = left.replace(/^0+(?=\d)/, "");
-		const y = right.replace(/^0+(?=\d)/, "");
-		return x.length !== y.length ? Math.sign(x.length - y.length) : x === y ? 0 : x < y ? -1 : 1;
-	};
-	const left = split(a);
-	const right = split(b);
-	for (let i = 0; i < 3; i++) {
-		const order = numeric(left.core[i] ?? "0", right.core[i] ?? "0");
-		if (order) return order;
-	}
-	if (!left.pre || !right.pre) return left.pre ? -1 : right.pre ? 1 : 0;
-	for (let i = 0; i < Math.max(left.pre.length, right.pre.length); i++) {
-		const x = left.pre[i];
-		const y = right.pre[i];
-		if (x === undefined || y === undefined) return x === undefined ? -1 : 1;
-		if (x === y) continue;
-		const xn = /^\d+$/.test(x);
-		const yn = /^\d+$/.test(y);
-		if (xn && yn) {
-			const order = numeric(x, y);
-			if (order) return order;
-			continue;
-		}
-		if (xn !== yn) return xn ? -1 : 1;
-		return x < y ? -1 : 1;
-	}
-	return 0;
 }
 
 export function parseMcpToolName(name: string): { server: string; tool: string } | undefined {

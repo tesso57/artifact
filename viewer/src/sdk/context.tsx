@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react";
+import type { ArtifactCaller } from "../../../shared/artifact.ts";
 
 export interface ArtifactInfo {
 	id: string;
@@ -17,12 +18,12 @@ export function useArtifact(): ArtifactInfo {
 	return info;
 }
 
-let current: string | undefined;
+let current: ArtifactCaller | undefined;
 
-export function setCurrentArtifact(id: string | undefined): void {
-	current = id;
+export function setCurrentArtifact(artifact: ArtifactCaller | undefined): void {
+	current = artifact;
 }
 
-export function currentArtifactId(): string | undefined {
+export function currentArtifact(): ArtifactCaller | undefined {
 	return current;
 }

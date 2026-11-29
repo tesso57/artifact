@@ -4,8 +4,6 @@ import { initializeDirectoryLock, isInitializedLock, readLockOwner } from "../..
 import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
 
-export class StaleLegacyLockError extends Error {}
-
 const heldGates = new Map<string, DatabaseSync>();
 
 function alive(pid: number): boolean {
@@ -22,17 +20,13 @@ export async function acquireLock(file: string): Promise<boolean> {
 			try { gate.exec("BEGIN IMMEDIATE"); break; }
 			catch (error) {
 				if (((error as { errcode?: number }).errcode ?? 0) % 256 !== 5) throw error;
-				try {
-					const owner = readLockOwner(file);
-					if (owner && alive(owner)) return false;
-				} catch (readError) {
-					if ((readError as NodeJS.ErrnoException).code !== "ENOENT") throw readError;
-				}
+				const owner = readLockOwner(file);
+				if (owner && alive(owner)) return false;
 				if (performance.now() >= deadline) return false;
 				await new Promise((resolve) => setTimeout(resolve, 25));
 			}
 		}
-		if (!(await acquirePidLock(file))) return false;
+		if (!acquirePidLock(file)) return false;
 		heldGates.set(file, gate);
 		held = true;
 		return true;
@@ -48,45 +42,25 @@ export function releaseLock(file: string): void {
 	gate.close();
 }
 
-async function acquirePidLock(file: string): Promise<boolean> {
-	const legacyDeadline = performance.now() + 1000;
-	for (;;) {
-		let info;
-		try { info = lstatSync(file); }
-		catch (error) {
-			if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-				try { initializeDirectoryLock(file); } catch (initializationError) {
-					if ((initializationError as NodeJS.ErrnoException).code === "EEXIST") continue;
-					throw initializationError;
-				}
-				continue;
-			}
-			throw error;
-		}
-		const owner = readLockOwner(file);
-		if (owner && alive(owner)) return false;
-		if (!info.isDirectory() || info.isSymbolicLink()) {
-			if (!owner && performance.now() < legacyDeadline) {
-				await new Promise((resolve) => setTimeout(resolve, 50));
-				continue;
-			}
-			throw new StaleLegacyLockError(`Stale legacy lock at ${file}; stop all old pi sessions and viewers, verify the lock is stale and remove it manually before restarting`);
-		}
-		if (!isInitializedLock(file)) throw new StaleLegacyLockError(`Unrecognized lock directory at ${file}; stop all old pi sessions and viewers and inspect it before manual recovery`);
-		const entries = readdirSync(file);
-		if (entries.some((entry) => entry !== "pid" && entry !== "format")) throw new Error(`Unexpected files in lock directory ${file}`);
-		if (entries.includes("pid")) {
-			if (!lstatSync(join(file, "pid")).isFile()) throw new Error(`Invalid PID file in lock directory ${file}`);
-			unlinkSync(join(file, "pid"));
-		}
-		writeFileSync(join(file, "pid"), String(process.pid), { flag: "wx", mode: 0o600 });
-		return true;
+function acquirePidLock(file: string): boolean {
+	initializeDirectoryLock(file);
+	if (!isInitializedLock(file)) throw new Error(`Unrecognized viewer lock at ${file}; stop all pi sessions and viewers before inspecting it`);
+	const owner = readLockOwner(file);
+	if (owner && alive(owner)) return false;
+	const entries = readdirSync(file);
+	if (entries.some((entry) => entry !== "pid" && entry !== "format")) throw new Error(`Unexpected files in lock directory ${file}`);
+	const pidFile = join(file, "pid");
+	if (entries.includes("pid")) {
+		if (!lstatSync(pidFile).isFile()) throw new Error(`Invalid PID file in lock directory ${file}`);
+		unlinkSync(pidFile);
 	}
+	writeFileSync(pidFile, String(process.pid), { flag: "wx", mode: 0o600 });
+	return true;
 }
 
 export function removePidLock(file: string): void {
 	try {
-		if (!isInitializedLock(file) || readLockOwner(file) !== process.pid) return;
+		if (readLockOwner(file) !== process.pid) return;
 		unlinkSync(join(file, "pid"));
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;

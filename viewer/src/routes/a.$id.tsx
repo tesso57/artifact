@@ -16,5 +16,5 @@ function ArtifactPage() {
 	const data = Route.useLoaderData();
 	const router = useRouter();
 	useArtifactsChanged(useCallback((id) => id === data.id && router.invalidate(), [data.id, router]));
-	return <ArtifactView key={`${data.id}:${data.instanceId ?? ""}`} data={data} />;
+	return <ArtifactView key={data.instanceId} data={data} />;
 }

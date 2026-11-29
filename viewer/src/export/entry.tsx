@@ -9,7 +9,7 @@ import "@/styles.css";
 export function mount(Artifact: ComponentType) {
 	const snap = window.__PI_ARTIFACT__;
 	const info = snap?.artifact ?? { id: "artifact", title: "Artifact" };
-	setCurrentArtifact(info.id);
+	setCurrentArtifact(info);
 	try {
 		const dark = matchMedia("(prefers-color-scheme: dark)").matches;
 		document.documentElement.classList.toggle("dark", dark);

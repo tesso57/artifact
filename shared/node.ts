@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { loadConfig } from "../lib/config/index.ts";
 
 export function resolvePhysicalPath(path: string): string {
 	let current = resolve(path);
@@ -24,7 +25,8 @@ export function runtimeNeedsPreserveSymlinks(root: string): boolean {
 }
 
 export function nodeBinary(): string {
-	if (process.env.PI_ARTIFACTS_NODE) return process.env.PI_ARTIFACTS_NODE;
+	const { PI_ARTIFACTS_NODE: node } = loadConfig();
+	if (node) return node;
 	const exe = basename(process.execPath).toLowerCase();
 	return /^node\d*(\.exe)?$/.test(exe) ? process.execPath : "node";
 }

@@ -107,14 +107,17 @@ repositories. Outside Git, the nearest `.pi` directory is used, or the working d
 when there is none. The original working directory is still recorded on each artifact.
 Relative paths explicitly set through `PI_ARTIFACTS_*` resolve from that working directory.
 
-Legacy artifacts are not moved automatically. To copy one artifact whose metadata identifies
-its project, run `node scripts/migrate-artifact.mjs <id> <project> [legacy-root]` first to
-inspect a dry run, then repeat with `--apply`. The default legacy root is `~/.pi/artifacts`.
-The script retains the original, rejects existing destinations and conflicting shared values,
-and copies only that artifact and the shared keys it referenced. If `PI_ARTIFACTS_DB`
-pointed to a non-default legacy database, migrate that database separately after inspection.
-Stop the source and destination viewers while migrating so a concurrent edit is not missed.
-The private daemon state is outside `_artifacts` so its guard write grant does not expose it.
+The private daemon state lives in `_artifacts-state`, outside the guard write grant for `_artifacts`.
+
+The artifact ID names an artifact within its project. The `instanceId` in `meta.json`
+owns its SQLite memory and follows it through overwrites. Recreating an artifact after
+deletion gives it a new owner. Memory set before creation belongs to the next artifact
+saved under that ID.
+
+The viewer converts existing SQLite data once at startup. It assigns memory and shared-key
+read records using the saved artifacts in the project. Rows with an unknown owner stay
+in SQLite under an `unassigned:` scope. Artifact MCP results are fetched again when
+the artifact runs.
 
 If an artifact or template directory contains `#`, `?`, or `%`, the viewer uses private
 temporary directory links to support relative imports. If the operating system prevents
@@ -189,16 +192,18 @@ flowchart LR
     bridgeB["MCP bridge"]
   end
 
-  subgraph daemon["viewer daemon (one per user)"]
+  subgraph daemon["viewer daemon (one per project)"]
     vite["Vite dev server<br/>TanStack Start routes"]
     api["/__pi/api<br/>secret header"]
-    ctx["context<br/>sessions · memory · exports"]
+    ctx["daemon context<br/>sessions · preview integration"]
+    artifacts["artifact module<br/>saving · memory · export"]
     sqlite[("SQLite")]
     worker["export worker<br/>vite build"]
     api --> ctx
     vite --> ctx
-    ctx --> sqlite
-    ctx --> worker
+    ctx --> artifacts
+    artifacts --> sqlite
+    artifacts --> worker
   end
 
   files[("<project>/.pi/_artifacts")]
@@ -208,7 +213,7 @@ flowchart LR
   extB -- "register + heartbeat" --> api
   ctx -- "MCP call (allowlisted)" --> bridgeA
   ctx -.-> bridgeB
-  ctx -- "writes" --> files
+  artifacts -- "writes" --> files
   files -- "HMR" --> vite
   vite <--> browser
 ```
@@ -280,28 +285,20 @@ What is not (artifacts are code the agent wrote, running in your browser):
   Creating a new export publishes a completed temporary file with a hard link where supported.
   Otherwise it uses an exclusive copy, which does not replace existing files but is not atomic;
   the destination may be visible before copying finishes, and failed-copy cleanup is best effort.
-- A newer extension version replaces an older running daemon.
-- A live PID in `viewer.lock/pid` (or a legacy `viewer.lock` file) is not automatically removed, even when the viewer is
-  temporarily unresponsive. If a PID was reused after a crash or reboot, verify that it
-  belongs to an unrelated process before removing the stale lock file.
-- Updated daemons keep `viewer.lock` as a directory across stops. Together with
-  `viewer.lock.gate.sqlite`, it prevents an older daemon's file-only removal from deleting
-  the updated lock. Old daemons do not use the gate, so stop every old session before upgrading.
-
-Before updating from an older version, stop the viewer with `/artifacts stop`, then close
-all old pi sessions. Update the package and start pi only after they have exited. If a stale
-legacy `viewer.lock` file remains, the viewer asks for manual recovery: verify that no old
-session or viewer remains, then remove that file and retry. Version 0.4 uses viewer protocol 2;
-an older client cannot use the new viewer and must be updated. Do not remove
-`viewer.lock.gate.sqlite` or its SQLite journal while a viewer may be running: deleting
-the gate file can bypass its lock. If recovery is necessary, first stop all pi sessions
-and confirm that no viewer process remains.
-
-To return to an older version, first stop all pi sessions and viewers, then remove the
-`viewer.lock` directory. Older versions cannot use the new lock format and retain their
-original concurrent stale-lock recovery behavior.
+- The extension connects to a viewer with the same package and protocol versions.
+  Before updating, stop the viewer with `/artifacts stop` and close all pi sessions.
+- The viewer holds `viewer.lock.gate.sqlite` throughout its lifetime and records its PID in
+  `viewer.lock/pid`. Stop all pi sessions and confirm the viewer has exited before inspecting
+  or removing unexpected lock files. Deleting the SQLite gate or its journal while a viewer
+  runs can let a second viewer start in the same project.
 
 ## Develop
+
+The Pi entry point is in `extension/index.ts`. Tool registrations live in
+`extension/artifact`, Pi session and daemon utilities in `extension/lib`, and shared
+environment settings in `lib/config`. The tool parameters and artifact metadata use Zod.
+Unit tests sit beside the code they cover. Package and startup tests are in `integration/`,
+and the Pi and browser scenarios are in `e2e/`.
 
 ```bash
 npm test                 # vitest: store, memory, protocol, sessions, API security, bridge, tools

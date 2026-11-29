@@ -11,15 +11,18 @@
     "viewer/src/components/ui/*.tsx",
     "viewer/src/components/blocks/index.ts",
     "skills/artifacts/templates/*/template.tsx",
-    "test/unit/**/*.test.ts",
-    "test/e2e/*.ts"
+    "{extension,lib,shared,viewer,integration}/**/*.test.{ts,tsx}",
+    "e2e/*.ts",
+    "e2e/demo-artifact.tsx"
   ],
   "project": [
     "extension/**/*.ts",
+    "lib/**/*.ts",
     "shared/**/*.ts",
     "viewer/**/*.{ts,tsx}",
     "skills/artifacts/templates/**/*.tsx",
-    "test/**/*.ts"
+    "integration/**/*.ts",
+    "e2e/**/*.{ts,tsx}"
   ],
   "ignore": [
     "viewer/src/routeTree.gen.ts"
